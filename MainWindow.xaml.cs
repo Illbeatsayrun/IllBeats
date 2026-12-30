@@ -1,16 +1,15 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media.Imaging;
 using System.Windows.Input;
 using System.Windows.Interop;
-using System.Windows.Threading;
-using NAudio.CoreAudioApi;
 
 namespace IllBeats;
 
@@ -42,9 +41,15 @@ public partial class MainWindow : Window
     [DllImport("user32.dll")]
     private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
+    private const string LegacyDataDirectoryName = "SpotifyHotkeys";
+    private static readonly string AppDataDirectoryPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "IllBeats");
+
     private HwndSource? _source;
-    private readonly DispatcherTimer _timer =
-        new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly SpotifyService _spotifyService = new(Path.Combine(
+        AppDataDirectoryPath, "spotify-tokens.bin"));
+    private readonly SemaphoreSlim _playerRequestLock = new(1, 1);
 
     private KeyGesture _up =
         new(Key.Up, ModifierKeys.Control | ModifierKeys.Alt);
@@ -69,9 +74,7 @@ public partial class MainWindow : Window
     private int _step = 5;
 
     private readonly string _settingsPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "SpotifyHotkeys",
-        "settings.json");
+        AppDataDirectoryPath, "settings.json");
 
     private class Settings
     {
@@ -88,6 +91,7 @@ public partial class MainWindow : Window
         public int PreviousModifiers { get; set; } = (int)(ModifierKeys.Control | ModifierKeys.Alt);
 
         public int Step { get; set; } = 5;
+        public string SpotifyClientId { get; set; } = "";
     }
 
     public MainWindow()
@@ -96,13 +100,17 @@ public partial class MainWindow : Window
 
         Loaded += OnLoaded;
         Closed += OnClosed;
-
-        _timer.Tick += (_, _) => RefreshStatus();
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         LoadLogo();
+        if (!MigrateLegacyData())
+        {
+            Close();
+            return;
+        }
+
         LoadSettings();
 
         var handle = new WindowInteropHelper(this).Handle;
@@ -113,8 +121,55 @@ public partial class MainWindow : Window
         if (!RegisterAll())
             HintText.Text = "Un raccourci est déjà utilisé par Windows ou une autre application.";
 
-        _timer.Start();
-        RefreshStatus();
+        if (_spotifyService.HasStoredTokens
+            && !string.IsNullOrWhiteSpace(SpotifyClientIdTextBox.Text))
+        {
+            SpotifyStatus.Text = "Connexion à Spotify…";
+            _ = RefreshSpotifyVolumeAsync();
+        }
+        else
+        {
+            SpotifyStatus.Text = "À connecter";
+            VolumeText.Text = "—";
+        }
+
+        ConnectSpotifyButton.Content = _spotifyService.HasStoredTokens
+            ? "Reconnecter" : "Connecter Spotify";
+    }
+
+    private bool MigrateLegacyData()
+    {
+        string legacyDirectoryPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            LegacyDataDirectoryName);
+
+        try
+        {
+            foreach (string fileName in new[] { "settings.json", "spotify-tokens.bin" })
+            {
+                string sourcePath = Path.Combine(legacyDirectoryPath, fileName);
+                string destinationPath = Path.Combine(AppDataDirectoryPath, fileName);
+
+                if (File.Exists(destinationPath) || !File.Exists(sourcePath))
+                    continue;
+
+                Directory.CreateDirectory(AppDataDirectoryPath);
+                File.Copy(sourcePath, destinationPath);
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(
+                this,
+                "Impossible de transférer les préférences et la connexion Spotify vers le dossier IllBeats. " +
+                "Les fichiers d’origine restent intacts.\n\n" + ex.Message,
+                "IllBeats",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+            return false;
+        }
     }
 
     private void LoadLogo()
@@ -159,8 +214,6 @@ public partial class MainWindow : Window
 
     private void OnClosed(object? sender, EventArgs e)
     {
-        _timer.Stop();
-
         var handle = new WindowInteropHelper(this).Handle;
 
         UnregisterAll(handle);
@@ -174,6 +227,7 @@ public partial class MainWindow : Window
         {
             if (!File.Exists(_settingsPath))
             {
+                SpotifyClientIdTextBox.Text = "";
                 UpdateButtonLabels();
                 return;
             }
@@ -183,6 +237,8 @@ public partial class MainWindow : Window
 
             if (settings == null)
                 return;
+
+            SpotifyClientIdTextBox.Text = settings.SpotifyClientId;
 
             if (Enum.TryParse<Key>(settings.UpKey, out var upKey))
                 _up = new KeyGesture(upKey, (ModifierKeys)settings.UpModifiers);
@@ -233,7 +289,8 @@ public partial class MainWindow : Window
                 NextModifiers = (int)_next.Modifiers,
                 PreviousKey = _previous.Key.ToString(),
                 PreviousModifiers = (int)_previous.Modifiers,
-                Step = _step
+                Step = _step,
+                SpotifyClientId = SpotifyClientIdTextBox.Text.Trim()
             };
 
             File.WriteAllText(
@@ -483,107 +540,134 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ChangeSpotifyVolume(int delta)
+    private async void ConnectSpotifyButton_Click(object sender, RoutedEventArgs e)
     {
+        string clientId = SpotifyClientIdTextBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(clientId))
+        {
+            HintText.Text = "Saisis d’abord le Client ID de ton application Spotify Developer.";
+            SpotifyClientIdTextBox.Focus();
+            return;
+        }
+
+        ConnectSpotifyButton.IsEnabled = false;
+        SpotifyStatus.Text = "Autorisation Spotify…";
+        HintText.Text = "Termine l’autorisation dans ton navigateur.";
+        SaveSettings();
+
         try
         {
-            using var enumerator = new MMDeviceEnumerator();
-
-            using var device = enumerator.GetDefaultAudioEndpoint(
-                DataFlow.Render, Role.Multimedia);
-
-            var sessions = device.AudioSessionManager.Sessions;
-            bool found = false;
-
-            for (int i = 0; i < sessions.Count; i++)
-            {
-                var session = sessions[i];
-
-                try
-                {
-                    if (session.GetProcessID == 0)
-                        continue;
-
-                    using var process =
-                        System.Diagnostics.Process.GetProcessById(
-                            (int)session.GetProcessID);
-
-                    if (!process.ProcessName.Equals(
-                        "Spotify", StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    float current = session.SimpleAudioVolume.Volume;
-
-                    session.SimpleAudioVolume.Volume =
-                        Math.Clamp(current + delta / 100f, 0f, 1f);
-
-                    found = true;
-                }
-                catch { }
-            }
-
-            if (!found)
-                HintText.Text = "Spotify n'a pas de session audio active. Lance un morceau.";
+            await _spotifyService.ConnectAsync(clientId);
+            ConnectSpotifyButton.Content = "Reconnecter";
+            SpotifyStatus.Text = "Spotify connecté";
+            await RefreshSpotifyVolumeAsync();
         }
         catch (Exception ex)
         {
-            HintText.Text = "Erreur audio : " + ex.Message;
+            SpotifyStatus.Text = "Connexion impossible";
+            HintText.Text = "Connexion Spotify impossible : " + ex.Message;
         }
-
-        RefreshStatus();
+        finally
+        {
+            ConnectSpotifyButton.IsEnabled = true;
+        }
     }
 
-    private void RefreshStatus()
+    private async void ChangeSpotifyVolume(int delta)
     {
+        await _playerRequestLock.WaitAsync();
         try
         {
-            using var enumerator = new MMDeviceEnumerator();
-
-            using var device = enumerator.GetDefaultAudioEndpoint(
-                DataFlow.Render, Role.Multimedia);
-
-            var sessions = device.AudioSessionManager.Sessions;
-            var values = new List<float>();
-
-            for (int i = 0; i < sessions.Count; i++)
+            string clientId = SpotifyClientIdTextBox.Text.Trim();
+            if (string.IsNullOrWhiteSpace(clientId) || !_spotifyService.HasStoredTokens)
             {
-                try
-                {
-                    if (sessions[i].GetProcessID == 0)
-                        continue;
-
-                    using var process =
-                        System.Diagnostics.Process.GetProcessById(
-                            (int)sessions[i].GetProcessID);
-
-                    if (process.ProcessName.Equals(
-                        "Spotify", StringComparison.OrdinalIgnoreCase))
-                    {
-                        values.Add(sessions[i].SimpleAudioVolume.Volume);
-                    }
-                }
-                catch { }
+                SpotifyStatus.Text = "À connecter";
+                HintText.Text = "Saisis ton Client ID puis clique sur « Connecter Spotify ».";
+                return;
             }
 
-            if (values.Count > 0)
-            {
-                int percent = (int)Math.Round(values.Average() * 100);
+            SpotifyDevice? device =
+                await _spotifyService.GetActiveDeviceAsync(clientId);
 
-                SpotifyStatus.Text = "Spotify détecté";
-                VolumeBar.Value = percent;
-                VolumeText.Text = percent + " %";
+            if (device == null)
+            {
+                SpotifyStatus.Text = "Aucun appareil actif";
+                HintText.Text = "Lance Spotify et démarre la lecture sur un appareil.";
+                VolumeText.Text = "—";
+                return;
+            }
+
+            if (device.VolumePercent is not int currentVolume)
+            {
+                SpotifyStatus.Text = "Volume indisponible";
+                VolumeText.Text = "—";
+                HintText.Text = "Spotify ne fournit pas le volume de cet appareil.";
+                return;
+            }
+
+            int targetVolume = Math.Clamp(currentVolume + delta, 0, 100);
+            await _spotifyService.SetVolumeAsync(clientId, device, targetVolume);
+            ShowSpotifyVolume(device, targetVolume);
+        }
+        catch (Exception ex)
+        {
+            SpotifyStatus.Text = "Spotify indisponible";
+            HintText.Text = "Erreur Spotify : " + ex.Message;
+        }
+        finally
+        {
+            _playerRequestLock.Release();
+        }
+    }
+
+    private async Task RefreshSpotifyVolumeAsync()
+    {
+        string clientId = SpotifyClientIdTextBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(clientId) || !_spotifyService.HasStoredTokens)
+        {
+            SpotifyStatus.Text = "À connecter";
+            VolumeText.Text = "—";
+            return;
+        }
+
+        await _playerRequestLock.WaitAsync();
+        try
+        {
+            SpotifyDevice? device =
+                await _spotifyService.GetActiveDeviceAsync(clientId);
+
+            if (device?.VolumePercent is int volume)
+            {
+                ShowSpotifyVolume(device, volume);
             }
             else
             {
-                SpotifyStatus.Text = "En attente de Spotify";
+                SpotifyStatus.Text = device == null
+                    ? "Aucun appareil actif" : "Volume indisponible";
                 VolumeBar.Value = 0;
                 VolumeText.Text = "—";
+                HintText.Text = device == null
+                    ? "Lance Spotify et démarre la lecture sur un appareil."
+                    : "Spotify ne fournit pas le volume de cet appareil.";
             }
         }
-        catch
+        catch (Exception ex)
         {
-            SpotifyStatus.Text = "Audio Windows indisponible";
+            SpotifyStatus.Text = "Connexion à vérifier";
             VolumeText.Text = "—";
+            HintText.Text = "Erreur Spotify : " + ex.Message;
         }
+        finally
+        {
+            _playerRequestLock.Release();
+        }
+    }
+
+    private void ShowSpotifyVolume(SpotifyDevice device, int volume)
+    {
+        SpotifyStatus.Text = string.IsNullOrWhiteSpace(device.Name)
+            ? "Spotify actif" : "Actif : " + device.Name;
+        VolumeBar.Value = volume;
+        VolumeText.Text = volume + " %";
     }
 }
