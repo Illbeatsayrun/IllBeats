@@ -1,0 +1,9 @@
+.vs/
+**/bin/
+**/obj/
+publish*/
+**/publish*/
+*.user
+*.suo
+*.pdb
+*.cache

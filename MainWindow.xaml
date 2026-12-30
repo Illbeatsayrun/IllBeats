@@ -1,0 +1,249 @@
+<Window x:Class="IllBeats.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="IllBeats" Height="760" Width="560"
+        MinHeight="700" MinWidth="500" WindowStartupLocation="CenterScreen"
+        Background="{StaticResource Bg}" Foreground="White">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="#30271F"/>
+      <Setter Property="Foreground" Value="{StaticResource Gold}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Stroke}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="14,10"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="9" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="TextBlock">
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="Background" Value="#211B16"/>
+      <Setter Property="Foreground" Value="#FFF1D6"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Stroke}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="10,5"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBox">
+            <Grid>
+              <Border x:Name="ComboBorder" Background="{TemplateBinding Background}"
+                      BorderBrush="{TemplateBinding BorderBrush}"
+                      BorderThickness="{TemplateBinding BorderThickness}"
+                      CornerRadius="8"/>
+              <ContentPresenter Margin="11,0,34,0" VerticalAlignment="Center"
+                                HorizontalAlignment="Left"
+                                Content="{TemplateBinding SelectionBoxItem}"
+                                ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"/>
+              <ToggleButton Grid.Column="1" Width="34" HorizontalAlignment="Right"
+                            Focusable="False" ClickMode="Press"
+                            IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType="ToggleButton">
+                    <Border Background="Transparent">
+                      <Path Data="M 0 0 L 5 5 L 10 0 Z" Fill="{StaticResource Gold}"
+                            Width="10" Height="5" Stretch="Fill"
+                            HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                  </ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <Popup x:Name="Popup" Placement="Bottom"
+                     PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"
+                     IsOpen="{TemplateBinding IsDropDownOpen}"
+                     AllowsTransparency="True" Focusable="False"
+                     PopupAnimation="Fade">
+                <Border Background="#211B16" BorderBrush="{StaticResource Stroke}"
+                        BorderThickness="1" CornerRadius="8" Padding="4"
+                        MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
+                  <ScrollViewer MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                SnapsToDevicePixels="True">
+                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                  </ScrollViewer>
+                </Border>
+              </Popup>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="ComboBorder" Property="BorderBrush" Value="{StaticResource Gold}"/>
+              </Trigger>
+              <Trigger Property="IsDropDownOpen" Value="True">
+                <Setter TargetName="ComboBorder" Property="BorderBrush" Value="{StaticResource Orange}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ComboBoxItem">
+      <Setter Property="Foreground" Value="#FFF1D6"/>
+      <Setter Property="Padding" Value="10,7"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBoxItem">
+            <Border x:Name="ItemBorder" Background="Transparent" CornerRadius="5"
+                    Padding="{TemplateBinding Padding}">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsHighlighted" Value="True">
+                <Setter TargetName="ItemBorder" Property="Background" Value="#392B1F"/>
+              </Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="ItemBorder" Property="Background" Value="#45321F"/>
+                <Setter Property="Foreground" Value="{StaticResource Gold}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ProgressBar">
+      <Setter Property="Background" Value="#111A19"/>
+      <Setter Property="Foreground" Value="{StaticResource Orange}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Teal}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ProgressBar">
+            <Border x:Name="PART_Track" Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="5" Padding="1">
+              <Grid ClipToBounds="True">
+                <Border x:Name="PART_Indicator" HorizontalAlignment="Left"
+                        CornerRadius="4">
+                  <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                      <GradientStop Color="#E56D2E" Offset="0"/>
+                      <GradientStop Color="#F4BE50" Offset="1"/>
+                    </LinearGradientBrush>
+                  </Border.Background>
+                </Border>
+                <UniformGrid Columns="10" IsHitTestVisible="False">
+                  <Border BorderBrush="#6635C4B1" BorderThickness="0,0,1,0"/>
+                  <Border BorderBrush="#6635C4B1" BorderThickness="0,0,1,0"/>
+                  <Border BorderBrush="#6635C4B1" BorderThickness="0,0,1,0"/>
+                  <Border BorderBrush="#6635C4B1" BorderThickness="0,0,1,0"/>
+                  <Border BorderBrush="#6635C4B1" BorderThickness="0,0,1,0"/>
+                  <Border BorderBrush="#6635C4B1" BorderThickness="0,0,1,0"/>
+                  <Border BorderBrush="#6635C4B1" BorderThickness="0,0,1,0"/>
+                  <Border BorderBrush="#6635C4B1" BorderThickness="0,0,1,0"/>
+                  <Border BorderBrush="#6635C4B1" BorderThickness="0,0,1,0"/>
+                  <Border BorderBrush="#6635C4B1" BorderThickness="0,0,1,0"/>
+                </UniformGrid>
+              </Grid>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <Grid Margin="28">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <Image x:Name="AppLogo" Width="48" Height="48" Margin="0,0,14,0"
+             Stretch="Uniform" VerticalAlignment="Center" Visibility="Collapsed"/>
+      <StackPanel Grid.Column="1" VerticalAlignment="Center">
+        <TextBlock Text="ILLBEATS" Foreground="{StaticResource Gold}" FontSize="12" FontWeight="Bold"/>
+        <TextBlock Text="Yuumi s'occupe de tout" FontSize="28" FontWeight="SemiBold" Margin="0,8,0,5"/>
+        <TextBlock Text="Le son et les pistes, sans quitter ce que tu fais." Foreground="{StaticResource Muted}" FontSize="13"/>
+      </StackPanel>
+    </Grid>
+
+    <Border Grid.Row="1" Background="{StaticResource Panel}" BorderBrush="{StaticResource Stroke}" BorderThickness="1" CornerRadius="13" Padding="16" Margin="0,24,0,16">
+      <StackPanel>
+        <DockPanel>
+          <TextBlock Text="ÉTAT DE SPOTIFY" FontSize="11" FontWeight="Bold" Foreground="{StaticResource Muted}" DockPanel.Dock="Left"/>
+          <TextBlock x:Name="SpotifyStatus" Text="Recherche de Spotify…" Foreground="{StaticResource Teal}" FontSize="12" DockPanel.Dock="Right"/>
+        </DockPanel>
+        <Grid Margin="0,13,0,0">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <ProgressBar x:Name="VolumeBar" Height="18" Minimum="0" Maximum="100" Value="0" VerticalAlignment="Center"/>
+          <TextBlock x:Name="VolumeText" Grid.Column="1" Text="—" Margin="14,0,0,0" FontWeight="SemiBold" FontSize="15" Foreground="{StaticResource Gold}"/>
+        </Grid>
+      </StackPanel>
+    </Border>
+
+    <StackPanel Grid.Row="2">
+      <TextBlock Text="RACCOURCIS CLAVIER" FontSize="11" FontWeight="Bold" Foreground="{StaticResource Gold}" Margin="0,0,0,12"/>
+      <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,10">
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="Augmenter le volume" FontSize="15" FontWeight="SemiBold"/>
+            <TextBlock Text="Augmente le son de Spotify" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,4,0,0"/>
+          </StackPanel>
+          <Button x:Name="IncreaseKeyButton" Grid.Column="1" Content="Ctrl + Alt + ↑" MinWidth="145" Click="IncreaseKeyButton_Click"/>
+        </Grid>
+      </Border>
+      <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,10">
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="Diminuer le volume" FontSize="15" FontWeight="SemiBold"/>
+            <TextBlock Text="Diminue le son de Spotify" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,4,0,0"/>
+          </StackPanel>
+          <Button x:Name="DecreaseKeyButton" Grid.Column="1" Content="Ctrl + Alt + ↓" MinWidth="145" Click="DecreaseKeyButton_Click"/>
+        </Grid>
+      </Border>
+      <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,10">
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="Piste suivante" FontSize="15" FontWeight="SemiBold"/>
+            <TextBlock Text="Passe au morceau suivant" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,4,0,0"/>
+          </StackPanel>
+          <Button x:Name="NextKeyButton" Grid.Column="1" Content="Ctrl + Alt + PgDn" MinWidth="145" Click="NextKeyButton_Click"/>
+        </Grid>
+      </Border>
+      <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource Stroke}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,16">
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="Piste précédente" FontSize="15" FontWeight="SemiBold"/>
+            <TextBlock Text="Revient au morceau précédent" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,4,0,0"/>
+          </StackPanel>
+          <Button x:Name="PreviousKeyButton" Grid.Column="1" Content="Ctrl + Alt + PgUp" MinWidth="145" Click="PreviousKeyButton_Click"/>
+        </Grid>
+      </Border>
+      <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <StackPanel>
+          <TextBlock Text="Incrément par pression" FontSize="14" FontWeight="SemiBold"/>
+          <TextBlock Text="Variation appliquée à chaque raccourci" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,3,0,0"/>
+        </StackPanel>
+        <ComboBox x:Name="StepCombo" Grid.Column="1" Width="105" Height="38" VerticalContentAlignment="Center" SelectionChanged="StepCombo_SelectionChanged">
+          <ComboBoxItem Content="2 %" Tag="2"/>
+          <ComboBoxItem Content="5 %" Tag="5" IsSelected="True"/>
+          <ComboBoxItem Content="10 %" Tag="10"/>
+          <ComboBoxItem Content="15 %" Tag="15"/>
+        </ComboBox>
+      </Grid>
+      <TextBlock x:Name="HintText" Foreground="{StaticResource Muted}" FontSize="11" Margin="0,14,0,0" Text="Astuce : clique sur un raccourci puis appuie sur la combinaison souhaitée. Échap annule."/>
+    </StackPanel>
+
+    <DockPanel Grid.Row="3" Margin="0,20,0,0">
+      <TextBlock Text="Suivant / précédent utilisent les touches média Windows." Foreground="{StaticResource Muted}" FontSize="11" VerticalAlignment="Center"/>
+      <Button x:Name="SaveButton" Content="Enregistrer les raccourcis" Background="{StaticResource Gold}" BorderBrush="{StaticResource Orange}" Foreground="#24180E" FontWeight="Bold" DockPanel.Dock="Right" Click="SaveButton_Click"/>
+    </DockPanel>
+  </Grid>
+</Window>
