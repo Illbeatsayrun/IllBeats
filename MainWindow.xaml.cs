@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -20,10 +22,9 @@ public partial class MainWindow : Window
     private const int HOTKEY_DOWN = 2;
     private const int HOTKEY_NEXT = 3;
     private const int HOTKEY_PREVIOUS = 4;
-
-    private const byte VK_MEDIA_NEXT_TRACK = 0xB0;
-    private const byte VK_MEDIA_PREV_TRACK = 0xB1;
-    private const uint KEYEVENTF_KEYUP = 0x0002;
+    private const int HOTKEY_TOGGLE_PLAYBACK = 5;
+    private static readonly TimeSpan VolumeCoalesceDelay = TimeSpan.FromMilliseconds(75);
+    private static readonly TimeSpan ActiveDeviceCacheDuration = TimeSpan.FromSeconds(5);
 
     private const uint MOD_ALT = 0x0001;
     private const uint MOD_CONTROL = 0x0002;
@@ -38,9 +39,6 @@ public partial class MainWindow : Window
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
-    [DllImport("user32.dll")]
-    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
-
     private const string LegacyDataDirectoryName = "SpotifyHotkeys";
     private static readonly string AppDataDirectoryPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -50,26 +48,44 @@ public partial class MainWindow : Window
     private readonly SpotifyService _spotifyService = new(Path.Combine(
         AppDataDirectoryPath, "spotify-tokens.bin"));
     private readonly SemaphoreSlim _playerRequestLock = new(1, 1);
+    private readonly Channel<PlayerCommand> _playerCommands =
+        Channel.CreateUnbounded<PlayerCommand>(new UnboundedChannelOptions
+        {
+            SingleReader = true,
+            SingleWriter = true
+        });
+    private readonly CancellationTokenSource _shutdown = new();
+    private SpotifyDevice? _activeSpotifyDevice;
+    private DateTimeOffset _activeDeviceCheckedAt;
+    private int? _desiredSpotifyVolume;
+    private bool? _isSpotifyPlaying;
 
-    private KeyGesture _up =
+    private KeyGesture? _up =
         new(Key.Up, ModifierKeys.Control | ModifierKeys.Alt);
 
-    private KeyGesture _down =
+    private KeyGesture? _down =
         new(Key.Down, ModifierKeys.Control | ModifierKeys.Alt);
 
-    private KeyGesture _next =
+    private KeyGesture? _next =
         new(Key.PageDown, ModifierKeys.Control | ModifierKeys.Alt);
 
-    private KeyGesture _previous =
+    private KeyGesture? _previous =
         new(Key.PageUp, ModifierKeys.Control | ModifierKeys.Alt);
 
-    private enum CapturedHotkey { None, Up, Down, Next, Previous }
+    private KeyGesture? _togglePlayback =
+        new(Key.Space, ModifierKeys.Control | ModifierKeys.Alt);
+
+    private enum CapturedHotkey { None, Up, Down, Next, Previous, TogglePlayback }
+    private enum PlayerCommandType { VolumeDelta, Next, Previous, TogglePlayback }
+    private readonly record struct PlayerCommand(
+        PlayerCommandType Type, int Delta = 0, bool VolumeAlreadyApplied = false);
 
     private CapturedHotkey _capturing;
     private bool _registeredUp;
     private bool _registeredDown;
     private bool _registeredNext;
     private bool _registeredPrevious;
+    private bool _registeredTogglePlayback;
 
     private int _step = 5;
 
@@ -78,17 +94,21 @@ public partial class MainWindow : Window
 
     private class Settings
     {
-        public string UpKey { get; set; } = "Up";
+        public string? UpKey { get; set; } = "Up";
         public int UpModifiers { get; set; } = (int)(ModifierKeys.Control | ModifierKeys.Alt);
 
-        public string DownKey { get; set; } = "Down";
+        public string? DownKey { get; set; } = "Down";
         public int DownModifiers { get; set; } = (int)(ModifierKeys.Control | ModifierKeys.Alt);
 
-        public string NextKey { get; set; } = "PageDown";
+        public string? NextKey { get; set; } = "PageDown";
         public int NextModifiers { get; set; } = (int)(ModifierKeys.Control | ModifierKeys.Alt);
 
-        public string PreviousKey { get; set; } = "PageUp";
+        public string? PreviousKey { get; set; } = "PageUp";
         public int PreviousModifiers { get; set; } = (int)(ModifierKeys.Control | ModifierKeys.Alt);
+
+        public string? TogglePlaybackKey { get; set; } = "Space";
+        public int TogglePlaybackModifiers { get; set; } =
+            (int)(ModifierKeys.Control | ModifierKeys.Alt);
 
         public int Step { get; set; } = 5;
         public string SpotifyClientId { get; set; } = "";
@@ -117,6 +137,7 @@ public partial class MainWindow : Window
 
         _source = HwndSource.FromHwnd(handle);
         _source?.AddHook(WndProc);
+        _ = ProcessPlayerCommandsAsync(_shutdown.Token);
 
         if (!RegisterAll())
             HintText.Text = "Un raccourci est déjà utilisé par Windows ou une autre application.";
@@ -219,6 +240,8 @@ public partial class MainWindow : Window
         UnregisterAll(handle);
 
         _source?.RemoveHook(WndProc);
+        _playerCommands.Writer.TryComplete();
+        _shutdown.Cancel();
     }
 
     private void LoadSettings()
@@ -240,17 +263,15 @@ public partial class MainWindow : Window
 
             SpotifyClientIdTextBox.Text = settings.SpotifyClientId;
 
-            if (Enum.TryParse<Key>(settings.UpKey, out var upKey))
-                _up = new KeyGesture(upKey, (ModifierKeys)settings.UpModifiers);
-
-            if (Enum.TryParse<Key>(settings.DownKey, out var downKey))
-                _down = new KeyGesture(downKey, (ModifierKeys)settings.DownModifiers);
-
-            if (Enum.TryParse<Key>(settings.NextKey, out var nextKey))
-                _next = new KeyGesture(nextKey, (ModifierKeys)settings.NextModifiers);
-
-            if (Enum.TryParse<Key>(settings.PreviousKey, out var previousKey))
-                _previous = new KeyGesture(previousKey, (ModifierKeys)settings.PreviousModifiers);
+            _up = LoadGesture(settings.UpKey, settings.UpModifiers, _up);
+            _down = LoadGesture(settings.DownKey, settings.DownModifiers, _down);
+            _next = LoadGesture(settings.NextKey, settings.NextModifiers, _next);
+            _previous = LoadGesture(
+                settings.PreviousKey, settings.PreviousModifiers, _previous);
+            _togglePlayback = LoadGesture(
+                settings.TogglePlaybackKey,
+                settings.TogglePlaybackModifiers,
+                _togglePlayback);
 
             _step = settings.Step is 2 or 5 or 10 or 15
                 ? settings.Step : 5;
@@ -273,6 +294,17 @@ public partial class MainWindow : Window
         }
     }
 
+    private static KeyGesture? LoadGesture(
+        string? keyName, int modifiers, KeyGesture? fallback)
+    {
+        if (string.IsNullOrWhiteSpace(keyName))
+            return null;
+
+        return Enum.TryParse(keyName, out Key key)
+            ? new KeyGesture(key, (ModifierKeys)modifiers)
+            : fallback;
+    }
+
     private void SaveSettings()
     {
         try
@@ -281,14 +313,17 @@ public partial class MainWindow : Window
 
             var settings = new Settings
             {
-                UpKey = _up.Key.ToString(),
-                UpModifiers = (int)_up.Modifiers,
-                DownKey = _down.Key.ToString(),
-                DownModifiers = (int)_down.Modifiers,
-                NextKey = _next.Key.ToString(),
-                NextModifiers = (int)_next.Modifiers,
-                PreviousKey = _previous.Key.ToString(),
-                PreviousModifiers = (int)_previous.Modifiers,
+                UpKey = _up?.Key.ToString() ?? "",
+                UpModifiers = _up is null ? 0 : (int)_up.Modifiers,
+                DownKey = _down?.Key.ToString() ?? "",
+                DownModifiers = _down is null ? 0 : (int)_down.Modifiers,
+                NextKey = _next?.Key.ToString() ?? "",
+                NextModifiers = _next is null ? 0 : (int)_next.Modifiers,
+                PreviousKey = _previous?.Key.ToString() ?? "",
+                PreviousModifiers = _previous is null ? 0 : (int)_previous.Modifiers,
+                TogglePlaybackKey = _togglePlayback?.Key.ToString() ?? "",
+                TogglePlaybackModifiers = _togglePlayback is null
+                    ? 0 : (int)_togglePlayback.Modifiers,
                 Step = _step,
                 SpotifyClientId = SpotifyClientIdTextBox.Text.Trim()
             };
@@ -324,11 +359,17 @@ public partial class MainWindow : Window
         StartCapturing(CapturedHotkey.Previous, PreviousKeyButton);
     }
 
+    private void TogglePlaybackKeyButton_Click(object sender, RoutedEventArgs e)
+    {
+        StartCapturing(CapturedHotkey.TogglePlayback, TogglePlaybackKeyButton);
+    }
+
     private void StartCapturing(CapturedHotkey hotkey, Button button)
     {
         _capturing = hotkey;
         button.Content = "En attente...";
-        HintText.Text = "Appuie sur ta combinaison de touches. Échap pour annuler.";
+        HintText.Text =
+            "Appuie sur ta combinaison. Suppr / Retour arrière pour la retirer, Échap pour annuler.";
 
         Focus();
     }
@@ -353,6 +394,16 @@ public partial class MainWindow : Window
         }
 
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if ((key is Key.Delete or Key.Back)
+            && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            SetCapturedGesture(null);
+            _capturing = CapturedHotkey.None;
+            UpdateButtonLabels();
+            HintText.Text = "Raccourci retiré. Clique sur Enregistrer les raccourcis.";
+            e.Handled = true;
+            return;
+        }
 
         if (key is Key.LeftCtrl or Key.RightCtrl
             or Key.LeftAlt or Key.RightAlt
@@ -366,14 +417,7 @@ public partial class MainWindow : Window
         var modifiers = Keyboard.Modifiers;
 
         var gesture = new KeyGesture(key, modifiers);
-
-        switch (_capturing)
-        {
-            case CapturedHotkey.Up: _up = gesture; break;
-            case CapturedHotkey.Down: _down = gesture; break;
-            case CapturedHotkey.Next: _next = gesture; break;
-            case CapturedHotkey.Previous: _previous = gesture; break;
-        }
+        SetCapturedGesture(gesture);
 
         _capturing = CapturedHotkey.None;
 
@@ -384,13 +428,26 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
+    private void SetCapturedGesture(KeyGesture? gesture)
+    {
+        switch (_capturing)
+        {
+            case CapturedHotkey.Up: _up = gesture; break;
+            case CapturedHotkey.Down: _down = gesture; break;
+            case CapturedHotkey.Next: _next = gesture; break;
+            case CapturedHotkey.Previous: _previous = gesture; break;
+            case CapturedHotkey.TogglePlayback: _togglePlayback = gesture; break;
+        }
+    }
+
     private void SaveButton_Click(object sender, RoutedEventArgs e)
     {
-        var gestures = new[] { _up, _down, _next, _previous };
-        if (gestures.Select(gesture => (gesture.Key, gesture.Modifiers)).Distinct().Count()
-            != gestures.Length)
+        var gestures = new KeyGesture?[] { _up, _down, _next, _previous, _togglePlayback };
+        var assignedGestures = gestures.OfType<KeyGesture>()
+            .Select(gesture => (gesture.Key, gesture.Modifiers));
+        if (assignedGestures.Distinct().Count() != assignedGestures.Count())
         {
-            HintText.Text = "Les quatre raccourcis doivent être différents.";
+            HintText.Text = "Les cinq raccourcis doivent être différents.";
             return;
         }
 
@@ -418,7 +475,9 @@ public partial class MainWindow : Window
         if (!RegisterOne(handle, HOTKEY_UP, _up, out _registeredUp)
             || !RegisterOne(handle, HOTKEY_DOWN, _down, out _registeredDown)
             || !RegisterOne(handle, HOTKEY_NEXT, _next, out _registeredNext)
-            || !RegisterOne(handle, HOTKEY_PREVIOUS, _previous, out _registeredPrevious))
+            || !RegisterOne(handle, HOTKEY_PREVIOUS, _previous, out _registeredPrevious)
+            || !RegisterOne(handle, HOTKEY_TOGGLE_PLAYBACK, _togglePlayback,
+                out _registeredTogglePlayback))
         {
             UnregisterAll(handle);
             return false;
@@ -430,8 +489,14 @@ public partial class MainWindow : Window
     }
 
     private static bool RegisterOne(
-        IntPtr handle, int id, KeyGesture gesture, out bool registered)
+        IntPtr handle, int id, KeyGesture? gesture, out bool registered)
     {
+        if (gesture == null)
+        {
+            registered = false;
+            return true;
+        }
+
         uint modifiers = ToNativeModifiers(gesture.Modifiers) | MOD_NOREPEAT;
         registered = RegisterHotKey(
             handle, id, modifiers,
@@ -450,11 +515,14 @@ public partial class MainWindow : Window
             UnregisterHotKey(handle, HOTKEY_NEXT);
         if (_registeredPrevious)
             UnregisterHotKey(handle, HOTKEY_PREVIOUS);
+        if (_registeredTogglePlayback)
+            UnregisterHotKey(handle, HOTKEY_TOGGLE_PLAYBACK);
 
         _registeredUp = false;
         _registeredDown = false;
         _registeredNext = false;
         _registeredPrevious = false;
+        _registeredTogglePlayback = false;
     }
 
     private static uint ToNativeModifiers(ModifierKeys modifiers)
@@ -479,18 +547,22 @@ public partial class MainWindow : Window
     private void UpdateButtonLabels()
     {
         IncreaseKeyButton.Content =
-            _up.GetDisplayStringForCulture(
-                System.Globalization.CultureInfo.CurrentCulture);
+            GetGestureLabel(_up);
 
         DecreaseKeyButton.Content =
-            _down.GetDisplayStringForCulture(
-                System.Globalization.CultureInfo.CurrentCulture);
+            GetGestureLabel(_down);
         NextKeyButton.Content =
-            _next.GetDisplayStringForCulture(
-                System.Globalization.CultureInfo.CurrentCulture);
+            GetGestureLabel(_next);
         PreviousKeyButton.Content =
-            _previous.GetDisplayStringForCulture(
-                System.Globalization.CultureInfo.CurrentCulture);
+            GetGestureLabel(_previous);
+        TogglePlaybackKeyButton.Content =
+            GetGestureLabel(_togglePlayback);
+    }
+
+    private static string GetGestureLabel(KeyGesture? gesture)
+    {
+        return gesture?.GetDisplayStringForCulture(
+            System.Globalization.CultureInfo.CurrentCulture) ?? "Aucun raccourci";
     }
 
     private IntPtr WndProc(
@@ -502,16 +574,19 @@ public partial class MainWindow : Window
             switch (wParam.ToInt32())
             {
                 case HOTKEY_UP:
-                    ChangeSpotifyVolume(_step);
+                    QueueVolumeChange(_step);
                     break;
                 case HOTKEY_DOWN:
-                    ChangeSpotifyVolume(-_step);
+                    QueueVolumeChange(-_step);
                     break;
                 case HOTKEY_NEXT:
-                    SendMediaKey(VK_MEDIA_NEXT_TRACK);
+                    QueuePlayerCommand(new PlayerCommand(PlayerCommandType.Next));
                     break;
                 case HOTKEY_PREVIOUS:
-                    SendMediaKey(VK_MEDIA_PREV_TRACK);
+                    QueuePlayerCommand(new PlayerCommand(PlayerCommandType.Previous));
+                    break;
+                case HOTKEY_TOGGLE_PLAYBACK:
+                    QueuePlayerCommand(new PlayerCommand(PlayerCommandType.TogglePlayback));
                     break;
             }
 
@@ -521,10 +596,77 @@ public partial class MainWindow : Window
         return IntPtr.Zero;
     }
 
-    private static void SendMediaKey(byte key)
+    private void QueueVolumeChange(int delta)
     {
-        keybd_event(key, 0, 0, UIntPtr.Zero);
-        keybd_event(key, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        bool alreadyApplied = _desiredSpotifyVolume.HasValue;
+        if (_desiredSpotifyVolume is int currentVolume)
+        {
+            _desiredSpotifyVolume = Math.Clamp(currentVolume + delta, 0, 100);
+            ShowVolumeValue(_desiredSpotifyVolume.Value);
+        }
+
+        QueuePlayerCommand(new PlayerCommand(
+            PlayerCommandType.VolumeDelta, delta, alreadyApplied));
+    }
+
+    private void QueuePlayerCommand(PlayerCommand command)
+    {
+        if (!_playerCommands.Writer.TryWrite(command))
+            HintText.Text = "Impossible d’envoyer la commande Spotify.";
+    }
+
+    private async Task ProcessPlayerCommandsAsync(CancellationToken cancellationToken)
+    {
+        var deferredCommands = new Queue<PlayerCommand>();
+
+        try
+        {
+            while (true)
+            {
+                PlayerCommand command;
+                if (deferredCommands.Count > 0)
+                {
+                    command = deferredCommands.Dequeue();
+                }
+                else
+                {
+                    if (!await _playerCommands.Reader.WaitToReadAsync(cancellationToken))
+                        return;
+
+                    if (!_playerCommands.Reader.TryRead(out command))
+                        continue;
+                }
+
+                if (command.Type == PlayerCommandType.VolumeDelta)
+                {
+                    await Task.Delay(VolumeCoalesceDelay, cancellationToken);
+
+                    int unappliedDelta = command.VolumeAlreadyApplied
+                        ? 0 : command.Delta;
+
+                    while (_playerCommands.Reader.TryRead(out PlayerCommand next))
+                    {
+                        if (next.Type != PlayerCommandType.VolumeDelta)
+                        {
+                            deferredCommands.Enqueue(next);
+                            break;
+                        }
+
+                        if (!next.VolumeAlreadyApplied)
+                            unappliedDelta += next.Delta;
+                    }
+
+                    await ChangeSpotifyVolumeAsync(unappliedDelta, cancellationToken);
+                }
+                else
+                {
+                    await ExecutePlaybackCommandAsync(command.Type, cancellationToken);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
     }
 
     private void StepCombo_SelectionChanged(
@@ -573,9 +715,10 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void ChangeSpotifyVolume(int delta)
+    private async Task ChangeSpotifyVolumeAsync(
+        int delta, CancellationToken cancellationToken)
     {
-        await _playerRequestLock.WaitAsync();
+        await _playerRequestLock.WaitAsync(cancellationToken);
         try
         {
             string clientId = SpotifyClientIdTextBox.Text.Trim();
@@ -586,28 +729,122 @@ public partial class MainWindow : Window
                 return;
             }
 
-            SpotifyDevice? device =
-                await _spotifyService.GetActiveDeviceAsync(clientId);
+            SpotifyDevice? device = _activeSpotifyDevice;
+            if (device == null
+                || DateTimeOffset.UtcNow - _activeDeviceCheckedAt >= ActiveDeviceCacheDuration)
+            {
+                device = await _spotifyService.GetActiveDeviceAsync(
+                    clientId, cancellationToken);
+                _activeSpotifyDevice = device;
+                _activeDeviceCheckedAt = DateTimeOffset.UtcNow;
+            }
 
             if (device == null)
             {
                 SpotifyStatus.Text = "Aucun appareil actif";
                 HintText.Text = "Lance Spotify et démarre la lecture sur un appareil.";
-                VolumeText.Text = "—";
                 return;
             }
 
-            if (device.VolumePercent is not int currentVolume)
+            int? currentVolume = _desiredSpotifyVolume ?? device.VolumePercent;
+            if (currentVolume is not int volume)
             {
                 SpotifyStatus.Text = "Volume indisponible";
-                VolumeText.Text = "—";
                 HintText.Text = "Spotify ne fournit pas le volume de cet appareil.";
                 return;
             }
 
-            int targetVolume = Math.Clamp(currentVolume + delta, 0, 100);
-            await _spotifyService.SetVolumeAsync(clientId, device, targetVolume);
+            int targetVolume = Math.Clamp(volume + delta, 0, 100);
+            _desiredSpotifyVolume = targetVolume;
             ShowSpotifyVolume(device, targetVolume);
+            await _spotifyService.SetVolumeAsync(
+                clientId, device, targetVolume, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            SpotifyStatus.Text = "Spotify indisponible";
+            HintText.Text = "Erreur Spotify : " + ex.Message;
+        }
+        finally
+        {
+            _playerRequestLock.Release();
+        }
+    }
+
+    private async Task ExecutePlaybackCommandAsync(
+        PlayerCommandType command, CancellationToken cancellationToken)
+    {
+        await _playerRequestLock.WaitAsync(cancellationToken);
+        try
+        {
+            string clientId = SpotifyClientIdTextBox.Text.Trim();
+            if (string.IsNullOrWhiteSpace(clientId) || !_spotifyService.HasStoredTokens)
+            {
+                SpotifyStatus.Text = "À connecter";
+                HintText.Text = "Saisis ton Client ID puis clique sur « Connecter Spotify ».";
+                return;
+            }
+
+            switch (command)
+            {
+                case PlayerCommandType.Next:
+                    await _spotifyService.SkipToNextAsync(
+                        clientId, _activeSpotifyDevice, cancellationToken);
+                    HintText.Text = "Piste suivante envoyée à Spotify.";
+                    break;
+
+                case PlayerCommandType.Previous:
+                    await _spotifyService.SkipToPreviousAsync(
+                        clientId, _activeSpotifyDevice, cancellationToken);
+                    HintText.Text = "Piste précédente envoyée à Spotify.";
+                    break;
+
+                case PlayerCommandType.TogglePlayback:
+                    SpotifyPlaybackState? state =
+                        await _spotifyService.GetPlaybackStateAsync(
+                            clientId, cancellationToken);
+
+                    if (state == null)
+                    {
+                        _activeSpotifyDevice =
+                            await _spotifyService.GetActiveDeviceAsync(
+                                clientId, cancellationToken);
+                        _activeDeviceCheckedAt = DateTimeOffset.UtcNow;
+
+                        if (_activeSpotifyDevice == null)
+                        {
+                            SpotifyStatus.Text = "Aucun appareil actif";
+                            HintText.Text = "Lance Spotify sur un appareil puis réessaie.";
+                            return;
+                        }
+
+                        _isSpotifyPlaying = false;
+                    }
+                    else
+                    {
+                        _isSpotifyPlaying = state.IsPlaying;
+                        if (state.Device != null)
+                        {
+                            _activeSpotifyDevice = state.Device;
+                            _activeDeviceCheckedAt = DateTimeOffset.UtcNow;
+                        }
+                    }
+
+                    bool pausePlayback = _isSpotifyPlaying.Value;
+                    await _spotifyService.SetPlaybackStateAsync(
+                        clientId, _activeSpotifyDevice, pausePlayback, cancellationToken);
+                    _isSpotifyPlaying = !pausePlayback;
+                    HintText.Text = pausePlayback
+                        ? "Lecture mise en pause."
+                        : "Lecture reprise.";
+                    break;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
         }
         catch (Exception ex)
         {
@@ -633,15 +870,34 @@ public partial class MainWindow : Window
         await _playerRequestLock.WaitAsync();
         try
         {
-            SpotifyDevice? device =
-                await _spotifyService.GetActiveDeviceAsync(clientId);
+            SpotifyPlaybackState? playbackState =
+                await _spotifyService.GetPlaybackStateAsync(clientId);
+            _isSpotifyPlaying = playbackState?.IsPlaying;
+
+            SpotifyDevice? device = playbackState?.Device;
+            if (device == null || !device.IsActive)
+                device = await _spotifyService.GetActiveDeviceAsync(clientId);
+
+            _activeSpotifyDevice = device;
+            _activeDeviceCheckedAt = DateTimeOffset.UtcNow;
 
             if (device?.VolumePercent is int volume)
             {
-                ShowSpotifyVolume(device, volume);
+                if (_desiredSpotifyVolume is int desiredVolume)
+                {
+                    _activeSpotifyDevice = device;
+                    SpotifyStatus.Text = string.IsNullOrWhiteSpace(device.Name)
+                        ? "Spotify actif" : "Actif : " + device.Name;
+                    ShowVolumeValue(desiredVolume);
+                }
+                else
+                {
+                    ShowSpotifyVolume(device, volume);
+                }
             }
             else
             {
+                _desiredSpotifyVolume = null;
                 SpotifyStatus.Text = device == null
                     ? "Aucun appareil actif" : "Volume indisponible";
                 VolumeBar.Value = 0;
@@ -665,8 +921,15 @@ public partial class MainWindow : Window
 
     private void ShowSpotifyVolume(SpotifyDevice device, int volume)
     {
+        _activeSpotifyDevice = device;
+        _desiredSpotifyVolume = volume;
         SpotifyStatus.Text = string.IsNullOrWhiteSpace(device.Name)
             ? "Spotify actif" : "Actif : " + device.Name;
+        ShowVolumeValue(volume);
+    }
+
+    private void ShowVolumeValue(int volume)
+    {
         VolumeBar.Value = volume;
         VolumeText.Text = volume + " %";
     }

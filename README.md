@@ -4,12 +4,13 @@
 
 **Des raccourcis globaux pour piloter Spotify sous Windows.**
 
-IllBeats permet de régler le volume interne de Spotify et de changer de piste sans avoir à ramener l’application au premier plan.
+IllBeats permet de régler le volume interne de Spotify, de changer de piste et de gérer la lecture sans avoir à ramener l’application au premier plan.
 
 ## Fonctionnalités
 
-- Raccourcis globaux personnalisables pour augmenter ou diminuer le volume, passer au morceau suivant ou revenir au précédent.
+- Raccourcis globaux personnalisables pour régler le volume Spotify, changer de piste et mettre la lecture en pause ou la reprendre.
 - Réglage du volume de l’appareil Spotify actif via l’API officielle (Spotify Premium requis), sans modifier le volume général de Windows.
+- Commandes de piste et lecture/pause envoyées directement à l’API Spotify.
 - Pas de volume ajustable : 2, 5, 10 ou 15 %.
 - Préférences conservées entre les lancements.
 - Connexion Spotify sécurisée par OAuth PKCE, sans secret client embarqué.
@@ -22,8 +23,9 @@ IllBeats permet de régler le volume interne de Spotify et de changer de piste s
 | Diminuer le volume | Ctrl + Alt + flèche bas |
 | Piste suivante | Ctrl + Alt + Page bas |
 | Piste précédente | Ctrl + Alt + Page haut |
+| Lecture / pause | Ctrl + Alt + Espace |
 
-Les commandes de piste envoient les touches multimédias Windows. Si plusieurs lecteurs sont ouverts, Windows peut les transmettre à un autre lecteur actif.
+Les raccourcis sont personnalisables depuis l’application. Clique sur un raccourci puis appuie sur **Suppr** ou **Retour arrière** pour ne lui en attribuer aucun. Les commandes de lecture nécessitent une connexion Spotify et un appareil actif.
 
 ## Première connexion
 
@@ -55,7 +57,7 @@ Le résultat est `publish\IllBeats.exe`. Conserve aussi le dossier `publish\Asse
 
 ## Confidentialité
 
-IllBeats n’a pas de télémétrie. Pour l’autorisation et le contrôle du volume, elle communique directement avec les API officielles de Spotify, sans secret client embarqué. Le Client ID et les préférences (dont les raccourcis) sont conservés dans `%APPDATA%\IllBeats\settings.json`; les jetons OAuth sont chiffrés avec DPAPI pour le compte Windows courant dans `%APPDATA%\IllBeats\spotify-tokens.bin`. Au premier lancement de cette version, les paramètres et jetons existants sont copiés vers ce nouveau dossier; les fichiers d’origine ne sont pas supprimés. Les raccourcis globaux sont actifs pendant l’exécution. Les commandes de piste utilisent toujours les touches média Windows.
+IllBeats n’a pas de télémétrie. Pour l’autorisation, le contrôle du volume, le changement de piste et la lecture/pause, elle communique directement avec les API officielles de Spotify, sans secret client embarqué. Le Client ID et les préférences (dont les raccourcis) sont conservés dans `%APPDATA%\IllBeats\settings.json`; les jetons OAuth sont chiffrés avec DPAPI pour le compte Windows courant dans `%APPDATA%\IllBeats\spotify-tokens.bin`. Au premier lancement de cette version, les paramètres et jetons existants sont copiés vers ce nouveau dossier; les fichiers d’origine ne sont pas supprimés. Les raccourcis globaux sont actifs pendant l’exécution.
 
 ## Licence
 

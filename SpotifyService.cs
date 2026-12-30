@@ -99,6 +99,26 @@ internal sealed class SpotifyService
         return result?.Devices?.FirstOrDefault(device => device.IsActive);
     }
 
+    public async Task<SpotifyPlaybackState?> GetPlaybackStateAsync(
+        string clientId, CancellationToken cancellationToken = default)
+    {
+        string accessToken = await GetAccessTokenAsync(clientId, cancellationToken);
+
+        using var request = new HttpRequestMessage(
+            HttpMethod.Get, ApiBaseUri + "/me/player");
+        request.Headers.Authorization =
+            new AuthenticationHeaderValue("Bearer", accessToken);
+
+        using var response = await HttpClient.SendAsync(request, cancellationToken);
+        if (response.StatusCode == HttpStatusCode.NoContent)
+            return null;
+
+        await EnsureSuccessAsync(response, cancellationToken);
+
+        return await response.Content.ReadFromJsonAsync<SpotifyPlaybackState>(
+            cancellationToken: cancellationToken);
+    }
+
     public async Task SetVolumeAsync(
         string clientId,
         SpotifyDevice device,
@@ -114,6 +134,55 @@ internal sealed class SpotifyService
             uri += "&device_id=" + Uri.EscapeDataString(device.Id);
 
         using var request = new HttpRequestMessage(HttpMethod.Put, uri);
+        request.Headers.Authorization =
+            new AuthenticationHeaderValue("Bearer", accessToken);
+
+        using var response = await HttpClient.SendAsync(request, cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+    }
+
+    public Task SkipToNextAsync(
+        string clientId,
+        SpotifyDevice? device,
+        CancellationToken cancellationToken = default)
+    {
+        return SendPlaybackCommandAsync(
+            clientId, HttpMethod.Post, "/me/player/next", device, cancellationToken);
+    }
+
+    public Task SkipToPreviousAsync(
+        string clientId,
+        SpotifyDevice? device,
+        CancellationToken cancellationToken = default)
+    {
+        return SendPlaybackCommandAsync(
+            clientId, HttpMethod.Post, "/me/player/previous", device, cancellationToken);
+    }
+
+    public Task SetPlaybackStateAsync(
+        string clientId,
+        SpotifyDevice? device,
+        bool pause,
+        CancellationToken cancellationToken = default)
+    {
+        string endpoint = pause ? "/me/player/pause" : "/me/player/play";
+        return SendPlaybackCommandAsync(
+            clientId, HttpMethod.Put, endpoint, device, cancellationToken);
+    }
+
+    private async Task SendPlaybackCommandAsync(
+        string clientId,
+        HttpMethod method,
+        string endpoint,
+        SpotifyDevice? device,
+        CancellationToken cancellationToken)
+    {
+        string uri = ApiBaseUri + endpoint;
+        if (!string.IsNullOrWhiteSpace(device?.Id))
+            uri += "?device_id=" + Uri.EscapeDataString(device.Id);
+
+        string accessToken = await GetAccessTokenAsync(clientId, cancellationToken);
+        using var request = new HttpRequestMessage(method, uri);
         request.Headers.Authorization =
             new AuthenticationHeaderValue("Bearer", accessToken);
 
@@ -464,6 +533,15 @@ internal sealed class SpotifyService
         public string? RefreshToken { get; set; }
         public DateTimeOffset ExpiresAtUtc { get; set; }
     }
+}
+
+internal sealed class SpotifyPlaybackState
+{
+    [JsonPropertyName("is_playing")]
+    public bool IsPlaying { get; set; }
+
+    [JsonPropertyName("device")]
+    public SpotifyDevice? Device { get; set; }
 }
 
 internal sealed class SpotifyDevice
